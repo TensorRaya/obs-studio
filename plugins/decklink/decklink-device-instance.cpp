@@ -583,7 +583,21 @@ bool DeckLinkDeviceInstance::StartOutput(DeckLinkDeviceMode *mode_)
 	frameQueueDecklinkToObs.reset();
 	frameQueueObsToDecklink.reset();
 
-	const int rowSize = decklinkOutput->GetWidth() * 4;
+	struct obs_video_info ovi;
+	const enum video_colorspace colorspace = obs_get_video_info(&ovi) ? ovi.colorspace : VIDEO_CS_DEFAULT;
+	const bool source_hdr = (colorspace == VIDEO_CS_2100_PQ) || (colorspace == VIDEO_CS_2100_HLG);
+	const bool enable_hdr =
+		source_hdr &&
+		(obs_output_get_video_conversion(decklinkOutput->GetOutput())->colorspace == VIDEO_CS_2100_PQ);
+
+	// 8-bit YUV uses two bytes per pixel instead of four, which keeps a UHD
+	// frame inside the per-sub-device framebuffer slot on multi-channel cards.
+	// HDR output requires an RGB frame format and therefore ignores the option.
+	const bool yuvOutput = decklinkOutput->output_yuv && !enable_hdr;
+	BMDPixelFormat pixelFormat = enable_hdr ? bmdFormat10BitRGBXLE
+						: (yuvOutput ? bmdFormat8BitYUV : bmdFormat8BitBGRA);
+
+	const int rowSize = decklinkOutput->GetWidth() * (yuvOutput ? 2 : 4);
 	const int frameSize = rowSize * decklinkOutput->GetHeight();
 	for (std::vector<uint8_t> &blob : frameBlobs) {
 		blob.assign(frameSize, 0);
@@ -591,13 +605,6 @@ bool DeckLinkDeviceInstance::StartOutput(DeckLinkDeviceMode *mode_)
 	}
 	activeBlob = nullptr;
 
-	struct obs_video_info ovi;
-	const enum video_colorspace colorspace = obs_get_video_info(&ovi) ? ovi.colorspace : VIDEO_CS_DEFAULT;
-	const bool source_hdr = (colorspace == VIDEO_CS_2100_PQ) || (colorspace == VIDEO_CS_2100_HLG);
-	const bool enable_hdr =
-		source_hdr &&
-		(obs_output_get_video_conversion(decklinkOutput->GetOutput())->colorspace == VIDEO_CS_2100_PQ);
-	BMDPixelFormat pixelFormat = enable_hdr ? bmdFormat10BitRGBXLE : bmdFormat8BitBGRA;
 	const int64_t minimumPrerollFrames = std::max(device->GetMinimumPrerollFrames(), INT64_C(3));
 	for (int64_t i = 0; i < minimumPrerollFrames; ++i) {
 		ComPtr<IDeckLinkMutableVideoFrame> decklinkOutputFrame;
